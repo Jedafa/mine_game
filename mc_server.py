@@ -162,3 +162,34 @@ def tail_logs(n=None):
             data = f.read(step) + data
     lines = data.decode("utf-8", errors="replace").splitlines()[-n:]
     return "\n".join(lines) or "Лог пуст."
+
+
+# ==================== выключение машины ====================
+
+def shutdown_machine():
+    """
+    Выключить саму машину, где крутятся Minecraft и бот.
+    Выполняет команду из config.SHUTDOWN_CMD (по умолчанию sudo -n shutdown -h now).
+    Для работы нужен sudo без пароля — строка sudoers описана в README.
+    """
+    import shlex
+    cmd = (getattr(config, "SHUTDOWN_CMD", "") or "").strip()
+    if not cmd:
+        return "⚠️ SHUTDOWN_CMD не задан в config.py — команда выключения не выполнена."
+    try:
+        p = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=10)
+        if p.returncode != 0:
+            return (
+                "❌ Команда выключения завершилась с ошибкой (код %d):\n%s\n\n"
+                "Настройте sudo без пароля по README (строка sudoers) и повторите."
+                % (p.returncode, ((p.stderr or "") + (p.stdout or "")).strip()[:300])
+            )
+    except subprocess.TimeoutExpired:
+        # если shutdown уже сработал, команда может не вернуть управление — считаем успехом
+        pass
+    except FileNotFoundError as e:
+        return "❌ Команда не найдена: %s" % e
+    return (
+        "💥 Команда выключения машины выполнена: %s\n"
+        "Мир сохранён, сервер и бот сейчас отключатся." % cmd
+    )

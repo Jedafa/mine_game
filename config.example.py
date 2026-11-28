@@ -64,3 +64,26 @@ BACKUP_KEEP = 5
 
 # Максимальный размер файла для отправки в Telegram (лимит ботов — 50 МБ)
 MAX_TG_UPLOAD_MB = 49
+
+# ==================== Моды ====================
+
+# Папка модов (пусто = SERVER_DIR/mods)
+MODS_DIR = ""
+
+# Лимит размера мода, МБ (Bot API не отдаёт боту файлы больше 20 МБ)
+MAX_MOD_MB = 20
+
+# ==================== Машина / Buildkite ====================
+
+# Команда выключения самой машины (нужен sudo без пароля — см. README)
+SHUTDOWN_CMD = "sudo -n shutdown -h now"
+
+# Пользовательский API access token Buildkite (Personal settings → API Access Tokens,
+# скоупы read_agents + write_agents). Агентный токен bkct_... для API НЕ подходит!
+BUILDKITE_API_TOKEN = ""
+
+# slug организации Buildkite (пусто = первая, доступная токену)
+BUILDKITE_ORG = ""
+
+# Имя агента для остановки (пусто = единственный / первый подключённый)
+BUILDKITE_AGENT_NAME = ""

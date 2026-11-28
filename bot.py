@@ -9,12 +9,15 @@ Telegram-бот управления Minecraft-сервером.
   • выдача OP
   • ручной бэкап миров
   • произвольная консольная команда
+  • управление модами: загрузка .jar в папку mods, список, удаление
+  • остановка агента Buildkite и выключение самой машины
 Автобэкап миров каждые BACKUP_INTERVAL_MIN минут с отправкой в группу BACKUP_CHAT_ID.
 
 Запуск: python3 bot.py
 """
 import html
 import logging
+import os
 import re
 import threading
 import time
@@ -36,7 +39,9 @@ except ImportError:
     )
 
 import backup
+import buildkite
 import mc_server
+import mods_manager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,19 +76,82 @@ def main_kb():
         types.InlineKeyboardButton("⚙️ Выдать OP", callback_data="srv:op"),
         types.InlineKeyboardButton("💾 Бэкап сейчас", callback_data="srv:backup"),
     )
+    kb.add(
+        types.InlineKeyboardButton("🧩 Моды", callback_data="srv:mods"),
+        types.InlineKeyboardButton("🖥 Машина", callback_data="srv:power"),
+    )
     kb.add(types.InlineKeyboardButton("⌨️ Консольная команда", callback_data="srv:cmd"))
     return kb
 
 
-def set_panel(chat_id, message_id, text):
+MODS_CACHE = {}  # chat_id -> список имён файлов модов (для кнопок удаления)
+
+
+def mods_kb():
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("📋 Список", callback_data="mods:list"),
+        types.InlineKeyboardButton("🗑 Удалить", callback_data="mods:del"),
+    )
+    kb.add(types.InlineKeyboardButton("⬅️ Назад", callback_data="mods:back"))
+    return kb
+
+
+def power_kb():
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        types.InlineKeyboardButton("📋 Агенты Buildkite", callback_data="bk:list"),
+        types.InlineKeyboardButton("⏹ Стоп агент", callback_data="bk:stop"),
+    )
+    kb.add(types.InlineKeyboardButton("⏹⏹ Стоп агент принудительно", callback_data="bk:stopf"))
+    kb.add(types.InlineKeyboardButton("💥 Выключить машину", callback_data="power:ask"))
+    kb.add(types.InlineKeyboardButton("⬅️ Назад", callback_data="power:back"))
+    return kb
+
+
+def confirm_kb(cb_yes, label, cancel_cb="power:back"):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton(label, callback_data=cb_yes),
+        types.InlineKeyboardButton("❌ Отмена", callback_data=cancel_cb),
+    )
+    return kb
+
+
+def mods_del_kb(chat_id):
+    files = mods_manager.list_mods()
+    MODS_CACHE[chat_id] = files
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for i, f in enumerate(files):
+        label = f if len(f) <= 40 else f[:37] + "…"
+        kb.add(types.InlineKeyboardButton("🗑 " + label, callback_data="moddel:%d" % i))
+    kb.add(types.InlineKeyboardButton("⬅️ Назад", callback_data="mods:back"))
+    return kb
+
+
+def power_text():
+    return (
+        "🖥 <b>Машина и агент Buildkite</b>\n\n"
+        "⏹ Стоп агент — мягкая остановка агента Buildkite "
+        "(останавливается только процесс агента, машина продолжает работать).\n"
+        "⏹⏹ принудительно — то же, но с прерыванием текущей задачи агента.\n\n"
+        "💥 Выключить машину — сохранит мир Minecraft и выключит сам компьютер "
+        "(команда SHUTDOWN_CMD; для работы нужен sudo без пароля — см. README).\n\n"
+        "Для кнопок агента нужен пользовательский API access token Buildkite в config.py "
+        "(bkct_… — агентный токен кластера, для API он не подходит)."
+    )
+
+
+def set_panel(chat_id, message_id, text, kb=None):
     """Обновить текст панели. Если текст не изменился или стал слишком длинным — не падать."""
+    kb = kb or main_kb()
     try:
-        bot.edit_message_text(text, chat_id, message_id, reply_markup=main_kb())
+        bot.edit_message_text(text, chat_id, message_id, reply_markup=kb)
     except Exception as e:
         if "message is not modified" in str(e):
             return
         try:
-            bot.send_message(chat_id, text, reply_markup=main_kb())
+            bot.send_message(chat_id, text, reply_markup=kb)
         except Exception:
             log.error("Не удалось обновить панель: %s", e)
 
@@ -117,8 +185,9 @@ def cmd_help(m):
     bot.send_message(
         m.chat.id,
         "Команды: /menu — открыть панель управления.\n\n"
-        "Автобэкап миров выполняется каждые %d минут и отправляется в группу бэкапов.\n"
-        "Локально хранятся последние %d бэкапа (%s)."
+        "• Автобэкап миров каждые %d минут уходит в группу бэкапов, локально хранятся последние %d (%s).\n"
+        "• Моды: пришлите файл .jar прямо в чат — я положу его в папку mods; список и удаление — через панель.\n"
+        "• Машина: остановка агента Buildkite и полное выключение сервера (с сохранением мира)."
         % (config.BACKUP_INTERVAL_MIN, config.BACKUP_KEEP, config.BACKUP_DIR),
     )
 
@@ -193,6 +262,119 @@ def on_callback(cb):
             text = "❌ Ошибка бэкапа: %s" % e
         set_panel(chat_id, msg_id, text)
 
+    elif data == "srv:mods":
+        bot.answer_callback_query(cb.id, "Моды...")
+        set_panel(chat_id, msg_id, mods_manager.mods_text(), kb=mods_kb())
+
+    elif data == "mods:list":
+        bot.answer_callback_query(cb.id, "Обновляю список...")
+        set_panel(chat_id, msg_id, mods_manager.mods_text(), kb=mods_kb())
+
+    elif data == "mods:del":
+        bot.answer_callback_query(cb.id)
+        kb = mods_del_kb(chat_id)
+        if not MODS_CACHE.get(chat_id):
+            set_panel(
+                chat_id, msg_id,
+                "🧩 Папка модов пуста — удалять нечего.\n\n" + mods_manager.mods_text(),
+                kb=mods_kb(),
+            )
+        else:
+            set_panel(chat_id, msg_id, "🗑 Выберите мод для удаления:", kb=kb)
+
+    elif data.startswith("moddel:"):
+        bot.answer_callback_query(cb.id)
+        idx = int(data.split(":", 1)[1])
+        files = MODS_CACHE.get(chat_id) or mods_manager.list_mods()
+        if 0 <= idx < len(files):
+            set_panel(
+                chat_id, msg_id,
+                "❓ Удалить мод <b>%s</b>?" % html.escape(files[idx]),
+                kb=confirm_kb("moddelyes:%d" % idx, "✅ Да, удалить", cancel_cb="mods:del"),
+            )
+        else:
+            set_panel(chat_id, msg_id, "Список устарел — нажмите «🗑 Удалить» заново.", kb=mods_kb())
+
+    elif data.startswith("moddelyes:"):
+        bot.answer_callback_query(cb.id, "Удаляю...")
+        idx = int(data.split(":", 1)[1])
+        files = MODS_CACHE.get(chat_id) or mods_manager.list_mods()
+        if 0 <= idx < len(files):
+            try:
+                mods_manager.delete_mod(files[idx])
+                text = (
+                    "✅ Мод удалён: <b>%s</b>\n🔄 Чтобы он исчез из игры, сделайте 🔄 Рестарт сервера."
+                    % html.escape(files[idx])
+                )
+            except mods_manager.ModsError as e:
+                text = "❌ %s" % e
+        else:
+            text = "Список устарел — нажмите «🗑 Удалить» заново."
+        set_panel(chat_id, msg_id, text, kb=mods_kb())
+
+    elif data == "srv:power":
+        bot.answer_callback_query(cb.id, "Машина...")
+        set_panel(chat_id, msg_id, power_text(), kb=power_kb())
+
+    elif data == "bk:list":
+        bot.answer_callback_query(cb.id, "Запрашиваю агентов Buildkite...")
+        set_panel(chat_id, msg_id, buildkite.agents_text(), kb=power_kb())
+
+    elif data == "bk:stop":
+        bot.answer_callback_query(cb.id)
+        set_panel(
+            chat_id, msg_id,
+            "⏹ Мягко остановить агент Buildkite?\nМашина при этом НЕ выключается.",
+            kb=confirm_kb("bk:stopok", "⏹ Да, остановить агента"),
+        )
+
+    elif data == "bk:stopf":
+        bot.answer_callback_query(cb.id)
+        set_panel(
+            chat_id, msg_id,
+            "⏹⏹ Принудительно остановить агент Buildkite?\nТекущая задача агента будет прервана.",
+            kb=confirm_kb("bk:stopfok", "⏹⏹ Да, принудительно"),
+        )
+
+    elif data in ("bk:stopok", "bk:stopfok"):
+        bot.answer_callback_query(cb.id, "Отправляю команду...")
+        set_panel(chat_id, msg_id, "⏳ Отправляю команду агенту Buildkite...", kb=power_kb())
+        try:
+            result = buildkite.stop_agent(force=(data == "bk:stopfok"))
+        except buildkite.BuildkiteError as e:
+            result = "❌ " + str(e)
+        set_panel(chat_id, msg_id, result + "\n\nСтатус: кнопка «📋 Агенты Buildkite».", kb=power_kb())
+
+    elif data == "power:ask":
+        bot.answer_callback_query(cb.id)
+        set_panel(
+            chat_id, msg_id,
+            "💥⚠️ <b>Выключить машину целиком?</b>\n\n"
+            "Minecraft-сервер будет остановлен с сохранением мира,\n"
+            "бот и сама машина выключатся.\n"
+            "Включить обратно можно только через панель хостинга / кнопку питания.",
+            kb=confirm_kb("power:yes", "💥 Да, выключить машину"),
+        )
+
+    elif data == "power:yes":
+        bot.answer_callback_query(cb.id, "Выключаю...")
+        set_panel(chat_id, msg_id, "⏳ Останавливаю Minecraft-сервер (сохранение мира)...", kb=main_kb())
+        try:
+            mc_result = mc_server.stop()
+        except Exception as e:
+            mc_result = "❌ %s" % e
+        set_panel(chat_id, msg_id, mc_result + "\n\n⏳ Выполняю выключение машины...", kb=main_kb())
+        result = mc_server.shutdown_machine()
+        try:
+            bot.send_message(config.BACKUP_CHAT_ID, "💥 Машина выключается через бота.\n%s" % mc_result)
+        except Exception:
+            log.warning("Не удалось уведомить группу бэкапов о выключении")
+        set_panel(chat_id, msg_id, result, kb=main_kb())
+
+    elif data in ("mods:back", "power:back"):
+        bot.answer_callback_query(cb.id)
+        set_panel(chat_id, msg_id, MENU_TEXT)
+
     else:
         bot.answer_callback_query(cb.id, "Неизвестное действие")
 
@@ -230,6 +412,46 @@ def process_console_cmd(m):
     bot.send_message(m.chat.id, "⌨️ Выполняю: <code>%s</code>" % html.escape(cmd))
     result = mc_server.run_command(cmd)
     bot.send_message(m.chat.id, "⌨️ Ответ сервера:\n<pre>%s</pre>" % code_block(result), reply_markup=main_kb())
+
+
+# ==================== моды: приём .jar файлов ====================
+
+@bot.message_handler(content_types=["document"])
+def on_document(m):
+    """Файл .jar от админа → сохранить в папку mods."""
+    if not is_admin(m.from_user):
+        bot.reply_to(m, "⛔ Файлы принимает только администратор бота.")
+        return
+    doc = m.document
+    name = doc.file_name or ""
+    max_mb = int(getattr(config, "MAX_MOD_MB", 20))
+    if not name.lower().endswith(".jar"):
+        bot.reply_to(m, "ℹ️ Файлы я принимаю только для папки mods — пришлите .jar.")
+        return
+    if (doc.file_size or 0) > max_mb * 1024 * 1024:
+        bot.reply_to(m, "❌ Файл больше %d МБ — Telegram не даст мне его скачать (лимит Bot API)." % max_mb)
+        return
+    bot.send_message(
+        m.chat.id,
+        "⏳ Скачиваю <code>%s</code> (%.1f КБ)..." % (html.escape(name), (doc.file_size or 0) / 1024),
+    )
+    try:
+        f = bot.get_file(doc.file_id)
+        data = bot.download_file(f.file_path)
+        path, existed = mods_manager.add_mod(data, name)
+        bot.send_message(
+            m.chat.id,
+            "%s мод <b>%s</b> (%.1f КБ) в папку mods.\n"
+            "🔄 Чтобы мод заработал, сделайте 🔄 Рестарт сервера."
+            % ("♻️ Обновлён" if existed else "✅ Добавлен", html.escape(os.path.basename(path)), len(data) / 1024),
+            reply_markup=main_kb(),
+        )
+        log.info("Мод %s (%s)", os.path.basename(path), "обновлён" if existed else "добавлен")
+    except mods_manager.ModsError as e:
+        bot.send_message(m.chat.id, "❌ %s" % e, reply_markup=main_kb())
+    except Exception as e:
+        log.error("Ошибка добавления мода: %s", e)
+        bot.send_message(m.chat.id, "❌ Не удалось сохранить мод: %s" % e, reply_markup=main_kb())
 
 
 # ==================== автобэкап ====================
