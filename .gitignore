@@ -1,0 +1,7 @@
+# секреты и локальные файлы — в git не попадают
+config.py
+bot.log
+__pycache__/
+*.pyc
+*.tar.gz
+.venv/
