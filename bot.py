@@ -7,11 +7,11 @@ Telegram-бот управления Minecraft-сервером.
   • список игроков (через RCON)
   • последние строки логов
   • выдача OP
-  • ручной бэкап миров
+  • ручной бэкап миров и папки config
   • произвольная консольная команда
   • управление модами: загрузка .jar в папку mods, список, удаление
   • остановка агента Buildkite и выключение самой машины
-Автобэкап миров каждые BACKUP_INTERVAL_MIN минут с отправкой в группу BACKUP_CHAT_ID.
+Автобэкап миров и папки config каждые BACKUP_INTERVAL_MIN минут с отправкой в группу BACKUP_CHAT_ID.
 
 Запуск: python3 bot.py
 """
@@ -185,7 +185,7 @@ def cmd_help(m):
     bot.send_message(
         m.chat.id,
         "Команды: /menu — открыть панель управления.\n\n"
-        "• Автобэкап миров каждые %d минут уходит в группу бэкапов, локально хранятся последние %d (%s).\n"
+        "• Автобэкап миров и папки config каждые %d минут уходит в группу бэкапов, локально хранятся последние %d (%s).\n"
         "• Моды: пришлите файл .jar прямо в чат — я положу его в папку mods; список и удаление — через панель.\n"
         "• Машина: остановка агента Buildkite и полное выключение сервера (с сохранением мира)."
         % (config.BACKUP_INTERVAL_MIN, config.BACKUP_KEEP, config.BACKUP_DIR),
@@ -250,7 +250,7 @@ def on_callback(cb):
 
     elif data == "srv:backup":
         bot.answer_callback_query(cb.id, "Создаю бэкап...")
-        set_panel(chat_id, msg_id, "⏳ Создаю бэкап миров и отправляю в группу...")
+        set_panel(chat_id, msg_id, "⏳ Создаю бэкап миров и конфигов, отправляю в группу...")
         try:
             info = backup.backup_now(send=True)
             if info["sent"]:
@@ -459,8 +459,10 @@ def on_document(m):
 def backup_loop():
     interval = max(1, int(config.BACKUP_INTERVAL_MIN)) * 60
     log.info(
-        "Автобэкап включён: каждые %d мин, миры: %s, папка: %s, чат: %s",
-        config.BACKUP_INTERVAL_MIN, ", ".join(config.WORLD_DIRS), config.BACKUP_DIR, config.BACKUP_CHAT_ID,
+        "Автобэкап включён: каждые %d мин, миры: %s, доп. папки: %s, папка бэкапов: %s, чат: %s",
+        config.BACKUP_INTERVAL_MIN, ", ".join(config.WORLD_DIRS),
+        ", ".join(getattr(config, "BACKUP_EXTRA_DIRS", []) or []) or "нет",
+        config.BACKUP_DIR, config.BACKUP_CHAT_ID,
     )
     time.sleep(10)  # небольшой отступ после старта бота
     while True:

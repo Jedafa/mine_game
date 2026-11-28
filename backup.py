@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Бэкапы миров: создание tar.gz, ротация, отправка в Telegram-группу."""
+"""Бэкапы миров и папок конфигов: создание tar.gz, ротация, отправка в Telegram-группу."""
 import glob
 import os
 import tarfile
@@ -33,16 +33,19 @@ def _resume_world():
 
 
 def create_backup():
-    """Создать tar.gz миров, вернуть путь к архиву."""
+    """Создать tar.gz миров и папок конфигов (config.BACKUP_EXTRA_DIRS), вернуть путь к архиву."""
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     os.makedirs(config.BACKUP_DIR, exist_ok=True)
     path = os.path.join(config.BACKUP_DIR, "backup_%s.tar.gz" % timestamp)
 
     worlds = [w for w in config.WORLD_DIRS if os.path.isdir(os.path.join(config.SERVER_DIR, w))]
-    if not worlds:
+    extra_dirs = getattr(config, "BACKUP_EXTRA_DIRS", []) or []
+    extra = [d for d in extra_dirs if os.path.isdir(os.path.join(config.SERVER_DIR, d))]
+    if not worlds and not extra:
         raise FileNotFoundError(
-            "В %s не найдено ни одной папки мира из: %s (проверьте SERVER_DIR и WORLD_DIRS в config.py)"
-            % (config.SERVER_DIR, ", ".join(config.WORLD_DIRS))
+            "В %s не найдено ни одной папки из WORLD_DIRS (%s) и BACKUP_EXTRA_DIRS (%s) — "
+            "проверьте SERVER_DIR в config.py"
+            % (config.SERVER_DIR, ", ".join(config.WORLD_DIRS), ", ".join(extra_dirs) or "пусто")
         )
 
     _flush_world()
@@ -50,6 +53,8 @@ def create_backup():
         with tarfile.open(path, "w:gz") as tar:
             for w in worlds:
                 tar.add(os.path.join(config.SERVER_DIR, w), arcname=w)
+            for d in extra:
+                tar.add(os.path.join(config.SERVER_DIR, d), arcname=d)
     finally:
         _resume_world()
 
@@ -83,7 +88,7 @@ def send_backup_to_telegram(path):
 
     url = "https://api.telegram.org/bot%s/sendDocument" % config.BOT_TOKEN
     caption = (
-        "💾 Бэкап мира\n"
+        "💾 Бэкап Minecraft-сервера (миры + конфиги)\n"
         "🗓 %s\n"
         "📦 Размер: %.1f МБ"
         % (datetime.now().strftime("%d.%m.%Y %H:%M:%S"), size_mb)
